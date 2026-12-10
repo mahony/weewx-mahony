@@ -48,6 +48,9 @@ The `weewx` user must be able to read the repo path (e.g.
 `check_stale.py` symlink and add a second entry:
 `*/5 * * * * python3 ~/.local/share/cam-snapshot/check_stale.py`.
 
+Optionally, `nginx/wx_cam.conf` (see its header) turns on HTTP/2 and lets browsers
+cache archived frames, which helps on slow or distant connections.
+
 Paths and the hub address are hardcoded for one setup; adjust the constants at the
 top of each script.
 
