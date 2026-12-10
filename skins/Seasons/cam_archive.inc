@@ -41,14 +41,16 @@
       var cache = {};
       var inflight = 0;
       var behindInflight = 0;   // the slow, one-at-a-time stream
+      var lists = {};           // date -> {frames, at} | {loading} | {failedAt}
+      var LIST_TTL_MS = 5 * 60 * 1000;   // the newest day still gains frames
+      var loadSeq = 0;
 
       function ready(i) {
         var e = cache[frames[i]];
         return !!(e && e.done);
       }
 
-      function request(i, behind) {
-        var src = frames[i];
+      function request(src, behind) {
         if (cache[src]) {
           return;
         }
@@ -56,9 +58,7 @@
         if (behind) { behindInflight++; } else { inflight++; }
         var fin = function() {
           e.done = true;
-          if (cache[src] === e) {
-            if (behind) { behindInflight--; } else { inflight--; }
-          }
+          if (behind) { behindInflight--; } else { inflight--; }
           kick();
         };
         e.img.onload = fin;
@@ -69,14 +69,74 @@
       function loadAhead(d, count) {
         var n = frames.length;
         for (var k = 1; k <= count && inflight < PARALLEL; k++) {
-          request(((idx + d * k) % n + n) % n);
+          request(frames[((idx + d * k) % n + n) % n]);
         }
+      }
+
+      function fetchList(date) {
+        return fetch('cam_archive/' + date + '/frames.json', {cache: 'no-store'})
+          .then(function(resp) { return resp.json(); })
+          .then(function(data) {
+            var list = (data.epochs || []).map(function(e) {
+              return 'cam_archive/' + date + '/' + e + '.jpg';
+            });
+            lists[date] = {frames: list, at: Date.now()};
+            return list;
+          });
+      }
+
+      function freshList(date) {
+        var l = lists[date];
+        return l && l.frames && Date.now() - l.at < LIST_TTL_MS ? l.frames : null;
+      }
+
+      // The list if we have it; otherwise start fetching it and prefetch again once it arrives.
+      function wantList(date) {
+        var l = lists[date];
+        if (freshList(date)) {
+          return l.frames;
+        }
+        if (!l || !(l.loading || Date.now() - l.failedAt < LIST_TTL_MS)) {
+          lists[date] = {loading: true};
+          fetchList(date)
+            .then(function() { prefetch(); })
+            .catch(function() { lists[date] = {failedAt: Date.now()}; });
+        }
+        return null;
+      }
+
+      // The day stepDay(d) would move to.
+      function neighbourDate(d) {
+        var select = document.getElementById('cam_archive_date');
+        var n = select.options.length;
+        return n ? select.options[((select.selectedIndex - d) % n + n) % n].value : null;
+      }
+
+      // The frame the arrows would reach after 'off' steps, which may be in a neighbouring day.
+      function srcAt(off) {
+        var i = idx + off, n = frames.length;
+        if (i >= 0 && i < n) {
+          return frames[i];
+        }
+        var date = neighbourDate(i < 0 ? -1 : 1);
+        var list = date && wantList(date);
+        return (list && list[i < 0 ? list.length + i : i - n]) || null;
+      }
+
+      // Drop cached images except the shown day and its two neighbours.
+      function prune(date) {
+        var keep = [date, neighbourDate(-1), neighbourDate(1)];
+        Object.keys(cache).forEach(function(src) {
+          if (keep.indexOf(src.split('/')[1]) < 0) {
+            delete cache[src];
+          }
+        });
       }
 
       // While paused, warm the frames on both sides of the current one. "Ahead" is the direction
       // last browsed (forward until the user steps back) and goes first, several at a time;
       // "behind" starts only once all of those are requested, and loads one at a time.
-      // Unlike playback, this stops at the ends of the day: the arrows leave the day there.
+      // Unlike playback, which loops one day, this continues into the neighbouring days.
       function prefetch() {
         if (!frames.length) {
           return;
@@ -88,21 +148,21 @@
         if (document.hidden) {
           return;
         }
-        var n = frames.length, k, i;
+        var k, src;
         for (k = 1; k <= IDLE_AHEAD; k++) {
-          i = idx + dir * k;
-          if (i < 0 || i >= n || cache[frames[i]]) {
+          src = srcAt(dir * k);
+          if (!src || cache[src]) {
             continue;
           }
           if (inflight >= PARALLEL) {
             return;
           }
-          request(i);
+          request(src);
         }
         for (k = 1; k <= IDLE_BEHIND && !behindInflight; k++) {
-          i = idx - dir * k;
-          if (i >= 0 && i < n) {
-            request(i, true);
+          src = srcAt(-dir * k);
+          if (src) {
+            request(src, true);
           }
         }
       }
@@ -189,7 +249,7 @@
         clearTimeout(settle);
         settle = setTimeout(function() {
           if (frames.length) {
-            request(idx);
+            request(frames[idx]);
             prefetch();
           }
         }, 60);
@@ -207,40 +267,49 @@
         stopPlaying();
         clearTimeout(settle);
         want = null;
-        cache = {};
-        inflight = 0;
-        behindInflight = 0;
         frames = [];
         idx = 0;
+        var seq = ++loadSeq;
+        function show(list) {
+          if (seq !== loadSeq) {
+            return;   // another day was picked meanwhile
+          }
+          frames = list;
+          prune(date);
+          if (!frames.length) {
+            if (arrive) {
+              stepDay(arrive);   // skip an empty day
+            } else {
+              setStatic('', 'No frames archived for ' + date);
+            }
+          } else if (arrive) {
+            dir = arrive;
+            go(arrive > 0 ? 0 : frames.length - 1);
+          } else {
+            setStatic(frames[0], frames.length + ' frames on ' + date + '<br/>click photo to play');
+            dir = 1;
+            prefetch();
+          }
+        }
+
+        // Arriving by arrow or swipe, a prefetched list means no wait at the day boundary.
+        var prefetched = arrive && freshList(date);
+        if (prefetched) {
+          show(prefetched);
+          return;
+        }
         if (arrive) {
           // Keep the current photo on screen while the neighbouring day loads.
           document.getElementById('cam_archive_caption').innerHTML = 'Loading ' + date + '&hellip;';
         } else {
           setStatic('', 'Loading&hellip;');
         }
-        fetch('cam_archive/' + date + '/frames.json', {cache: 'no-store'})
-          .then(function(resp) { return resp.json(); })
-          .then(function(data) {
-            frames = (data.epochs || []).map(function(e) {
-              return 'cam_archive/' + date + '/' + e + '.jpg';
-            });
-            if (!frames.length) {
-              if (arrive) {
-                stepDay(arrive);   // skip an empty day
-              } else {
-                setStatic('', 'No frames archived for ' + date);
-              }
-            } else if (arrive) {
-              dir = arrive;
-              go(arrive > 0 ? 0 : frames.length - 1);
-            } else {
-              setStatic(frames[0], frames.length + ' frames on ' + date + '<br/>click photo to play');
-              dir = 1;
-              prefetch();
-            }
-          })
+        fetchList(date)
+          .then(show)
           .catch(function() {
-            setStatic('', 'Could not load frames for ' + date);
+            if (seq === loadSeq) {
+              setStatic('', 'Could not load frames for ' + date);
+            }
           });
       }
 
