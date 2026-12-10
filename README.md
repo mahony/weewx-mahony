@@ -11,6 +11,11 @@ browsable archive of past days.
   permanent day-bucketed archive (1440px, JPEG quality 80, about 10 GB/year) with
   JSON manifests. Credentials are read from an untracked `cam.env`
   (`CAM_USER`, `CAM_PASS`).
+- `cam-snapshot/check_stale.py` — cron script (every 5 min). Emails an alert through
+  [Resend](https://resend.com) when the live image is more than 30 minutes old or
+  missing, a reminder every 6 hours while it stays that way, and a notice when it
+  recovers. Settings are read from an untracked `alert.env`
+  (`RESEND_API_KEY`, `ALERT_FROM`, `ALERT_TO`; separate several recipients with commas).
 - `skins/Seasons/cam.inc` — live widget (latest snapshot + 24h timelapse).
 - `skins/Seasons/cam_archive.inc`, `cam_archive.html.tmpl` — archive page.
 - `skins/Seasons/skin.conf` — the stock WeeWX Seasons config with the
@@ -34,13 +39,17 @@ the whole archive.
 The live files are meant to be symlinked to this repo so edits are always tracked:
 
 - `/etc/weewx/skins/Seasons/{cam.inc,cam_archive.inc,cam_archive.html.tmpl,skin.conf}`
-- `~/.local/share/cam-snapshot/fetch_snapshot.py`
+- `~/.local/share/cam-snapshot/{fetch_snapshot.py,check_stale.py}`
 
 The `weewx` user must be able to read the repo path (e.g.
 `setfacl -m u:weewx:x ~`). Add the cron entry
 `*/5 * * * * python3 ~/.local/share/cam-snapshot/fetch_snapshot.py`, then run
-`weectl report run`. Paths and the hub address are hardcoded for one
-setup; adjust the constants at the top of the script.
+`weectl report run`. For stale-image alerts, put `alert.env` beside the
+`check_stale.py` symlink and add a second entry:
+`*/5 * * * * python3 ~/.local/share/cam-snapshot/check_stale.py`.
+
+Paths and the hub address are hardcoded for one setup; adjust the constants at the
+top of each script.
 
 ## License
 
