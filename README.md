@@ -21,7 +21,7 @@ browsable archive of past days.
 | Input | Action |
 |---|---|
 | Click photo / Space | Start timelapse; freeze on the current frame; resume |
-| ← / → (hold to repeat) | Step one snapshot back / forward (when not playing) |
+| ← / → (hold to repeat, at 1.5× timelapse speed) | Step one snapshot back / forward (when not playing) |
 | Swipe left / right (hold to repeat) | Same as → / ← on touch devices |
 | Esc | Back to the current snapshot (archive: the day's first frame) |
 
