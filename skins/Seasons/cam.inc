@@ -50,29 +50,176 @@
         camList.push({src: camLatestSrc, epoch: camLatestEpoch});
       }
       var camCaptionHtml = document.getElementById('cam_caption').innerHTML;
-      var camTimer = null;
+      var camPhoto = document.getElementById('cam_photo');
+      var camCaption = document.getElementById('cam_caption');
+      var camPlaying = false;            // timelapse running (possibly stalled, buffering)
+      var camTimer = null;               // pending playback tick; null while buffering or paused
+      var camBuffering = false;
       var camIdx = camList.length - 1;   // index of displayed frame; last = latest snapshot
+      var camWant = null;                // browse target waiting for its image to arrive
+      var camDir = 1;                    // direction of the last browse step (for prefetching)
+      var camSettle = null;
       var camBrowsed = false;            // true once the user has frozen/stepped away from the default view
 
-      function camShow(i) {
-        camIdx = i;
-        document.getElementById('cam_photo').src = camList[i].src;
+      // Frames are fetched through Image objects we keep alive, so a frame is only shown once it
+      // has fully arrived (assigning img.src every tick cancels the previous in-flight request,
+      // which starves playback on a slow link). Playback waits for the buffer instead.
+      var CAM_PARALLEL = 4, CAM_BUFFER = 8, CAM_LOOKAHEAD = 40, CAM_FRAME_MS = 150;
+      var CAM_HOLD_MS = CAM_FRAME_MS / 1.5;   // held arrow / swipe: 50% faster than the timelapse
+      var CAM_IDLE_AHEAD = 16, CAM_IDLE_BEHIND = 12;   // frames warmed while not playing
+      var camCache = {};
+      var camInflight = 0;
+      var camBehindInflight = 0;          // the slow, one-at-a-time stream
+
+      function camReady(i) {
+        var e = camCache[camList[i].src];
+        return !!(e && e.done);
+      }
+
+      function camRequest(i, behind) {
+        var src = camList[i].src;
+        if (camCache[src]) {
+          return;
+        }
+        var e = camCache[src] = {img: new Image(), done: false, bad: false};
+        if (behind) { camBehindInflight++; } else { camInflight++; }
+        var fin = function() {
+          e.done = true;
+          if (behind) { camBehindInflight--; } else { camInflight--; }
+          camKick();
+        };
+        e.img.onload = fin;
+        e.img.onerror = function() { e.bad = true; fin(); };
+        e.img.src = src;
+      }
+
+      function camLoadAhead(dir, count) {
+        var n = camList.length;
+        for (var k = 1; k <= count && camInflight < CAM_PARALLEL; k++) {
+          camRequest(((camIdx + dir * k) % n + n) % n);
+        }
+      }
+
+      // While paused, warm the frames on both sides of the current one. "Ahead" is the direction
+      // last browsed (forward until the user steps back) and goes first, several at a time;
+      // "behind" starts only once all of those are requested, and loads one at a time.
+      function camPrefetch() {
+        if (camPlaying) {
+          camLoadAhead(1, CAM_LOOKAHEAD);
+          return;
+        }
+        if (document.hidden) {
+          return;
+        }
+        var n = camList.length, k;
+        camLoadAhead(camDir, CAM_IDLE_AHEAD);
+        for (k = 1; k <= CAM_IDLE_AHEAD; k++) {
+          if (!camCache[camList[((camIdx + camDir * k) % n + n) % n].src]) {
+            return;
+          }
+        }
+        for (k = 1; k <= CAM_IDLE_BEHIND && !camBehindInflight; k++) {
+          camRequest(((camIdx - camDir * k) % n + n) % n, true);
+        }
+      }
+
+      function camAheadReady(limit) {
+        var n = camList.length, c = 0;
+        while (c < limit && camReady((camIdx + 1 + c) % n)) {
+          c++;
+        }
+        return c;
+      }
+
+      function camKick() {
+        if (camPlaying) {
+          camLoadAhead(1, CAM_LOOKAHEAD);
+          if (!camTimer) {
+            camPlayTick();
+          }
+        } else {
+          camFlush();
+          camPrefetch();
+        }
+      }
+
+      function camPlayTick() {
+        camTimer = null;
+        if (!camPlaying) {
+          return;
+        }
+        var n = camList.length;
+        var next = (camIdx + 1) % n;
+        var need = Math.min(CAM_BUFFER, n - 1);
+        if (camBuffering ? camAheadReady(need) < need : !camReady(next)) {
+          // Out of buffered frames: wait until a few are ready so playback doesn't stutter.
+          camBuffering = true;
+          camCaption.innerHTML = 'Buffering timelapse&hellip; ' + camAheadReady(need) + '/' + need +
+                                 '<br/>click photo to freeze';
+          camLoadAhead(1, CAM_LOOKAHEAD);
+          return;
+        }
+        if (camBuffering) {
+          camBuffering = false;
+          camCaption.innerHTML = 'Playing 24h timelapse<br/>click photo to freeze';
+        }
+        camIdx = next;
+        if (!camCache[camList[next].src].bad) {
+          camPhoto.src = camList[next].src;
+        }
+        camLoadAhead(1, CAM_LOOKAHEAD);
+        camTimer = setTimeout(camPlayTick, CAM_FRAME_MS);
+      }
+
+      function camStop() {
+        camPlaying = false;
+        camBuffering = false;
+        clearTimeout(camTimer);
+        camTimer = null;
       }
 
       function camCaptionFor(i) {
         return new Date(camList[i].epoch * 1000).toLocaleString() +
                ' (' + (i + 1) + '/' + camList.length + ')<br/>' +
-               '&larr; &rarr; to browse, click photo to play';
+               (camReady(i) ? '&larr; &rarr; to browse, click photo to play' : 'loading&hellip;');
+      }
+
+      // Show the browse target once its image has arrived; until then the previous photo stays.
+      function camFlush() {
+        if (camWant === null || !camReady(camWant)) {
+          return;
+        }
+        var i = camWant;
+        camWant = null;
+        if (!camCache[camList[i].src].bad) {
+          camPhoto.src = camList[i].src;
+        }
+        if (i === camIdx) {
+          camCaption.innerHTML = camCaptionFor(i);
+        }
+      }
+
+      function camGo(i) {
+        camIdx = i;
+        camWant = i;
+        camBrowsed = true;
+        camCaption.innerHTML = camCaptionFor(i);
+        camFlush();
+        // Brief settle delay so a held arrow key doesn't request every frame it passes over.
+        clearTimeout(camSettle);
+        camSettle = setTimeout(function() {
+          camRequest(camIdx);
+          camPrefetch();
+        }, 60);
       }
 
       window.camToggle = function() {
-        var caption = document.getElementById('cam_caption');
-        if (camTimer) {
+        if (camPlaying) {
           // Freeze on the currently displayed frame.
-          clearInterval(camTimer);
-          camTimer = null;
+          camStop();
           camBrowsed = true;
-          caption.innerHTML = camCaptionFor(camIdx);
+          camCaption.innerHTML = camCaptionFor(camIdx);
+          camPrefetch();
           return;
         }
         if (camList.length < 2) {
@@ -80,18 +227,28 @@
         }
         // Resume from the frozen frame; from the default (latest) view start at the beginning.
         if (!camBrowsed) {
-          camShow(0);
+          camIdx = camList.length - 1;   // next tick wraps to frame 0
         }
-        caption.innerHTML = 'Playing 24h timelapse<br/>click photo to freeze';
-        camTimer = setInterval(function() {
-          camShow((camIdx + 1) % camList.length);
-        }, 150);
+        clearTimeout(camSettle);
+        camWant = null;
+        camDir = 1;
+        camPlaying = true;
+        camBuffering = true;
+        camLoadAhead(1, CAM_LOOKAHEAD);
+        camPlayTick();
       };
 
-      function step(delta) {
-        if (camTimer) {
+      var lastStep = 0;
+      function step(delta, repeat) {
+        if (camPlaying) {
           return;
         }
+        // A held key or swipe steps at most 50% faster than the timelapse, and not until the
+        // previous frame is on screen. Separate presses are not limited.
+        if (repeat && (camWant !== null || Date.now() - lastStep < CAM_HOLD_MS - 10)) {
+          return;
+        }
+        lastStep = Date.now();
         var next = camIdx + delta;
         if (next >= camList.length) {
           next = 0;   // forward from the current snapshot loops to 24h ago
@@ -99,9 +256,8 @@
         if (next < 0) {
           next = camList.length - 1;   // back from the oldest frame loops to the current snapshot
         }
-        camBrowsed = true;
-        camShow(next);
-        document.getElementById('cam_caption').innerHTML = camCaptionFor(next);
+        camDir = delta < 0 ? -1 : 1;
+        camGo(next);
       }
 
       document.addEventListener('keydown', function(e) {
@@ -109,17 +265,19 @@
           return;
         }
         // Return to the current (latest) snapshot, whether playing or browsing.
-        if (camTimer) {
-          clearInterval(camTimer);
-          camTimer = null;
-        }
+        camStop();
+        clearTimeout(camSettle);
         camBrowsed = false;
-        camShow(camList.length - 1);
-        document.getElementById('cam_caption').innerHTML = camCaptionHtml;
+        camWant = null;
+        camIdx = camList.length - 1;
+        camPhoto.src = camList[camIdx].src;
+        camCaption.innerHTML = camCaptionHtml;
+        camDir = 1;
+        camPrefetch();
       });
 
       document.addEventListener('keydown', function(e) {
-        if (camTimer || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
+        if (camPlaying || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
           return;
         }
         var t = e.target && e.target.tagName;
@@ -127,9 +285,9 @@
           return;
         }
         if (e.key === 'ArrowLeft') {
-          step(-1);
+          step(-1, e.repeat);
         } else if (e.key === 'ArrowRight') {
-          step(1);
+          step(1, e.repeat);
         } else {
           return;
         }
@@ -149,7 +307,7 @@
       });
 
       // Touch: swipe left = right arrow (next), swipe right = left arrow (previous).
-      // Holding after the swipe auto-repeats like a held key (500ms delay, then ~30/s).
+      // Holding after the swipe auto-repeats like a held key (500ms delay, then 1.5x timelapse speed).
       var swipeX = null, swipeY = null, swipeDir = 0, repeatDelay = null, repeatTimer = null;
       function swipeStop() {
         swipeX = null;
@@ -167,14 +325,14 @@
         }
       }, {passive: true});
       swipeImg.addEventListener('touchmove', function(e) {
-        if (swipeX === null || swipeDir || camTimer) { return; }
+        if (swipeX === null || swipeDir || camPlaying) { return; }
         var dx = e.touches[0].clientX - swipeX;
         var dy = e.touches[0].clientY - swipeY;
         if (Math.abs(dx) >= 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
           swipeDir = dx < 0 ? 1 : -1;
           step(swipeDir);
           repeatDelay = setTimeout(function() {
-            repeatTimer = setInterval(function() { step(swipeDir); }, 33);
+            repeatTimer = setInterval(function() { step(swipeDir, true); }, CAM_HOLD_MS);
           }, 500);
         }
       }, {passive: true});
@@ -186,11 +344,15 @@
       // a hidden tab (it reloads as soon as the tab is shown again if the page is stale).
       var pageLoaded = Date.now();
       function maybeReload() {
-        if (Date.now() - pageLoaded < 300000 || document.hidden || camTimer || camBrowsed) {
+        if (Date.now() - pageLoaded < 300000 || document.hidden || camPlaying || camBrowsed) {
           return;
         }
         location.reload();
       }
+      // Start warming once the page itself has loaded, so it doesn't compete with the charts.
+      window.addEventListener('load', camPrefetch);
+      document.addEventListener('visibilitychange', camPrefetch);
+
       setInterval(maybeReload, 15000);
       document.addEventListener('visibilitychange', maybeReload);
     })();
