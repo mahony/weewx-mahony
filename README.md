@@ -18,8 +18,14 @@ browsable archive of past days.
   (`RESEND_API_KEY`, `ALERT_FROM`, `ALERT_TO`; separate several recipients with commas).
 - `skins/Seasons/cam.inc` — live widget (latest snapshot + 24h timelapse).
 - `skins/Seasons/cam_archive.inc`, `cam_archive.html.tmpl` — archive page.
+- `skins/Seasons/favicon.ico` — site icon: the Cranston Street Armory towers, cropped from a
+  public-domain Library of Congress HABS photograph (via Wikimedia Commons, "Providence armory.jpg").
+- `skins/Seasons/apple-touch-icon.png` — 180×180 version of the same crop, used by iOS
+  "Add to Home Screen" (which looks for this name at the site root).
+- `skins/Seasons/titlebar.inc` — the stock Seasons title bar plus a reload button, shown only
+  when the site is opened as a home screen web app.
 - `skins/Seasons/skin.conf` — the stock WeeWX Seasons config with the
-  `cam_archive` page registered.
+  `cam_archive` page registered and the two icons copied on every run.
 
 ## Controls
 
@@ -38,7 +44,7 @@ the whole archive.
 
 The live files are meant to be symlinked to this repo so edits are always tracked:
 
-- `/etc/weewx/skins/Seasons/{cam.inc,cam_archive.inc,cam_archive.html.tmpl,skin.conf}`
+- `/etc/weewx/skins/Seasons/{cam.inc,cam_archive.inc,cam_archive.html.tmpl,favicon.ico,apple-touch-icon.png,titlebar.inc,skin.conf}`
 - `~/.local/share/cam-snapshot/{fetch_snapshot.py,check_stale.py}`
 
 The `weewx` user must be able to read the repo path (e.g.
@@ -56,8 +62,8 @@ top of each script.
 
 ## License
 
-GNU General Public License v3 — see `LICENSE`. `skins/Seasons/skin.conf` is derived
-from the WeeWX Seasons skin, Copyright (c) 2018-2021 Tom Keffer and Matthew Wall,
+GNU General Public License v3 — see `LICENSE`. `skins/Seasons/skin.conf` and
+`titlebar.inc` are derived from the WeeWX Seasons skin, Copyright (c) 2018-2021 Tom Keffer and Matthew Wall,
 distributed under the GPL v3 (or later); the rest of this repo is licensed the same way.
 
 ## Visitor map (`visitors/`, `nginx/`)
