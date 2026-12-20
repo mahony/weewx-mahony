@@ -181,7 +181,7 @@
       function camCaptionFor(i) {
         return new Date(camList[i].epoch * 1000).toLocaleString() +
                ' (' + (i + 1) + '/' + camList.length + ')<br/>' +
-               (camReady(i) ? '&larr; &rarr; to browse, click photo to play' : 'loading&hellip;');
+               (camReady(i) ? '&larr; &rarr; to browse the past 24 hrs, click photo to play' : 'loading&hellip;');
       }
 
       // Show the browse target once its image has arrived; until then the previous photo stays.

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Email an alert via Resend when the webcam snapshot goes stale, and again
-when it recovers. Meant to run from cron every 5 minutes.
+when it recovers, plus a warning when the camera battery runs low. Meant to run
+from cron every 5 minutes.
 
 Config comes from alert.env beside this script (kept out of the repo and the
-crontab, like cam.env): RESEND_API_KEY, ALERT_FROM, ALERT_TO.
+crontab, like cam.env): RESEND_API_KEY, ALERT_FROM, ALERT_TO. The battery level
+comes from the camera hub, using the CAM_USER and CAM_PASS in cam.env.
 
 The "alerted" state is only recorded after Resend accepts the message. If the
 host's network is the thing that's down, the send fails, nothing is recorded,
@@ -14,6 +16,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -26,10 +29,18 @@ STALE_AFTER_S = 30 * 60
 REMIND_EVERY_S = 6 * 60 * 60
 HTTP_TIMEOUT_S = 20
 
+CAM_ENV_FILE = HERE / "cam.env"
+BATTERY_STATE_FILE = HERE / "battery_state.json"
+HUB = "192.168.68.2"
+CHANNEL = 0
+BATTERY_LOW_PCT = 25
+BATTERY_OK_PCT = 35  # must recover to this before a new warning, so a level hovering at the threshold doesn't repeat
+BATTERY_REMIND_EVERY_S = 24 * 60 * 60
 
-def load_env() -> dict[str, str]:
+
+def load_env(path: Path = ENV_FILE) -> dict[str, str]:
     env = {}
-    for line in ENV_FILE.read_text().splitlines():
+    for line in path.read_text().splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
@@ -37,17 +48,17 @@ def load_env() -> dict[str, str]:
     return env
 
 
-def load_state() -> dict:
+def load_state(path: Path = STATE_FILE) -> dict:
     try:
-        return json.loads(STATE_FILE.read_text())
+        return json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
 
 
-def save_state(state: dict) -> None:
-    tmp = STATE_FILE.with_suffix(".json.tmp")
+def save_state(state: dict, path: Path = STATE_FILE) -> None:
+    tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(state))
-    tmp.replace(STATE_FILE)
+    tmp.replace(path)
 
 
 def send_email(env: dict[str, str], subject: str, body: str) -> bool:
@@ -80,12 +91,59 @@ def fmt_age(seconds: float) -> str:
     return f"{h}h {m}m" if h else f"{m}m"
 
 
+def battery_percent() -> int | None:
+    """Ask the hub for the camera battery level. None if it can't say (the hub
+    refuses while the camera is offline)."""
+    try:
+        cam = load_env(CAM_ENV_FILE)
+        query = urllib.parse.urlencode({"user": cam["CAM_USER"], "password": cam["CAM_PASS"]})
+        # Must be a POST with action/param: a plain GET of this command gets "check err".
+        body = [{"cmd": "GetBatteryInfo", "action": 0, "param": {"channel": CHANNEL}}]
+        req = urllib.request.Request(
+            f"http://{HUB}/cgi-bin/api.cgi?{query}", data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+            reply = json.load(resp)[0]
+        if reply.get("code") != 0:
+            print(f"Battery level unavailable: {reply.get('error', {}).get('detail')}", file=sys.stderr)
+            return None
+        return int(reply["value"]["Battery"]["batteryPercent"])
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        # Only the exception type: the request URL holds the camera password.
+        print(f"Battery check failed: {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
+def check_battery(env: dict[str, str], now: float) -> None:
+    pct = battery_percent()
+    if pct is None:
+        return
+    state = load_state(BATTERY_STATE_FILE)
+    if pct >= BATTERY_OK_PCT:
+        if state:
+            save_state({}, BATTERY_STATE_FILE)
+    elif pct <= BATTERY_LOW_PCT:
+        since = state.get("alerted_at")
+        if since is not None and now - since < BATTERY_REMIND_EVERY_S:
+            return
+        if send_email(env, f"wx cam battery is low ({pct}%)",
+                      f"The webcam battery is at {pct}% (warning threshold {BATTERY_LOW_PCT}%).\n"
+                      "Charge it, or check the solar panel, before the camera drops offline.\n"):
+            save_state({"alerted_at": now}, BATTERY_STATE_FILE)
+
+
 def main() -> int:
     if not ENV_FILE.is_file():
         print(f"Missing {ENV_FILE} (needs RESEND_API_KEY, ALERT_FROM, ALERT_TO).", file=sys.stderr)
         return 1
     env = load_env()
     now = time.time()
+    check_snapshot(env, now)
+    check_battery(env, now)
+    return 0
+
+
+def check_snapshot(env: dict[str, str], now: float) -> None:
     state = load_state()
 
     try:
@@ -97,7 +155,7 @@ def main() -> int:
     if stale:
         since = state.get("alerted_at")
         if since is not None and now - since < REMIND_EVERY_S:
-            return 0
+            return
         last = time.strftime("%Y-%m-%d %H:%M", time.localtime(now - age)) if age != float("inf") else "unknown"
         first = since is None
         subject = ("wx cam snapshot is stale" if first else "wx cam snapshot is STILL stale")
@@ -116,7 +174,6 @@ def main() -> int:
     else:
         if state:
             save_state({})
-    return 0
 
 
 if __name__ == "__main__":

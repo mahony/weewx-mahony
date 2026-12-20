@@ -14,7 +14,8 @@ browsable archive of past days.
 - `cam-snapshot/check_stale.py` — cron script (every 5 min). Emails an alert through
   [Resend](https://resend.com) when the live image is more than 30 minutes old or
   missing, a reminder every 6 hours while it stays that way, and a notice when it
-  recovers. Settings are read from an untracked `alert.env`
+  recovers. It also warns when the camera battery is at 25% or less, and again daily
+  until it is back to 35% (the level comes from the hub, using `cam.env`). Settings are read from an untracked `alert.env`
   (`RESEND_API_KEY`, `ALERT_FROM`, `ALERT_TO`; separate several recipients with commas).
 - `skins/Seasons/cam.inc` — live widget (latest snapshot + 24h timelapse).
 - `skins/Seasons/cam_archive.inc`, `cam_archive.html.tmpl` — archive page.
