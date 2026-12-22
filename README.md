@@ -19,6 +19,14 @@ browsable archive of past days.
   (`RESEND_API_KEY`, `ALERT_FROM`, `ALERT_TO`; separate several recipients with commas).
 - `skins/Seasons/cam.inc` — live widget (latest snapshot + 24h timelapse).
 - `skins/Seasons/cam_archive.inc`, `cam_archive.html.tmpl` — archive page.
+- Battery indicator: a phone-style battery icon next to the "Armory Cam" title, showing the
+  charge (green, red at 20% or below, grey when the last reading is over 30 minutes old, with a
+  bolt while charging). Click or tap it for a chart of the battery history (24 h / 7 d / 30 d;
+  hover or tap for exact values; outages show as gaps, charging periods are shaded, the dashed
+  line is the 25% warning level). The readings come from `check_stale.py`, which logs one every
+  5 minutes to `cam_battery.json` in the web root (30 days kept, publicly readable like the
+  snapshot). History starts from when logging began; nothing was backfilled. The bolt shows when the hub
+  reports `chargeStatus` 1, which has so far been seen only on a wall charger.
 - `skins/Seasons/favicon.ico` — site icon: the Cranston Street Armory towers, cropped from a
   public-domain Library of Congress HABS photograph (via Wikimedia Commons, "Providence armory.jpg").
 - `skins/Seasons/apple-touch-icon.png` — 180×180 version of the same crop, used by iOS
