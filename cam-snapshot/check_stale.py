@@ -31,6 +31,10 @@ HTTP_TIMEOUT_S = 20
 
 CAM_ENV_FILE = HERE / "cam.env"
 BATTERY_STATE_FILE = HERE / "battery_state.json"
+# Every reading is logged here for the battery chart on the home page: rows of
+# [epoch, percent, chargeStatus, adapterStatus], oldest first, public like the snapshot.
+BATTERY_HISTORY = Path("/var/www/html/weewx/cam_battery.json")
+BATTERY_HISTORY_DAYS = 30
 HUB = "192.168.68.2"
 CHANNEL = 0
 BATTERY_LOW_PCT = 25
@@ -91,9 +95,9 @@ def fmt_age(seconds: float) -> str:
     return f"{h}h {m}m" if h else f"{m}m"
 
 
-def battery_percent() -> int | None:
-    """Ask the hub for the camera battery level. None if it can't say (the hub
-    refuses while the camera is offline)."""
+def battery_reading() -> tuple[int, int, int] | None:
+    """Ask the hub for the camera battery: (percent, chargeStatus, adapterStatus).
+    None if it can't say (the hub refuses while the camera is offline)."""
     try:
         cam = load_env(CAM_ENV_FILE)
         query = urllib.parse.urlencode({"user": cam["CAM_USER"], "password": cam["CAM_PASS"]})
@@ -107,17 +111,40 @@ def battery_percent() -> int | None:
         if reply.get("code") != 0:
             print(f"Battery level unavailable: {reply.get('error', {}).get('detail')}", file=sys.stderr)
             return None
-        return int(reply["value"]["Battery"]["batteryPercent"])
+        battery = reply["value"]["Battery"]
+        return (int(battery["batteryPercent"]), int(battery.get("chargeStatus", 0)),
+                int(battery.get("adapterStatus", 0)))
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         # Only the exception type: the request URL holds the camera password.
         print(f"Battery check failed: {type(exc).__name__}", file=sys.stderr)
         return None
 
 
+def record_battery(now: float, reading: tuple[int, int, int]) -> None:
+    """Append a reading to the public history, dropping rows past the retention window.
+    A failed read is never recorded, so outages show up as gaps in the chart."""
+    try:
+        try:
+            samples = json.loads(BATTERY_HISTORY.read_text())["samples"]
+        except (OSError, ValueError, KeyError):
+            samples = []
+        cutoff = now - BATTERY_HISTORY_DAYS * 24 * 60 * 60
+        samples = [row for row in samples if row[0] >= cutoff]
+        samples.append([int(now), *reading])
+        tmp = BATTERY_HISTORY.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"retention_days": BATTERY_HISTORY_DAYS, "samples": samples},
+                                  separators=(",", ":")))
+        tmp.replace(BATTERY_HISTORY)
+    except (OSError, TypeError, IndexError) as exc:
+        print(f"Battery history not saved: {type(exc).__name__}", file=sys.stderr)
+
+
 def check_battery(env: dict[str, str], now: float) -> None:
-    pct = battery_percent()
-    if pct is None:
+    reading = battery_reading()
+    if reading is None:
         return
+    record_battery(now, reading)
+    pct = reading[0]
     state = load_state(BATTERY_STATE_FILE)
     if pct >= BATTERY_OK_PCT:
         if state:
